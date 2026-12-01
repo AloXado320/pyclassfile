@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import ast
 import binascii
+import io
 import pprint
 import struct
 import sys
@@ -468,7 +469,6 @@ def parseAttribute(att, info, cf):
             att['04_classes'].append(inner_class)
 
     else:
-        sys.stderr.write('# unhandled attribute: %s\n' % name)
         att['03_info'] = info
 
 
@@ -734,16 +734,15 @@ def writeCode(code_att, linenum_cp_index):
     return bytecodes
 
 
-def decompile(f):
-    if binascii.unhexlify(b'cafebabe') != f[:4]:
-        sys.stderr.write('error: classfile does not start with "cafebabe"\n')
-        sys.exit(1)
+def decompile(data):
+    if binascii.unhexlify(b'cafebabe') != data[:4]:
+        raise ValueError('Invalid classfile: does not start with "cafebabe"')
 
     cf = {
         '01_magic': 'cafebabe',
-        '02_minor_version': struct.unpack('>h', f[4:6])[0],
-        '03_major_version': struct.unpack('>h', f[6:8])[0],
-        '04_constant_pool_count': struct.unpack('>h', f[8:10])[0],
+        '02_minor_version': struct.unpack('>h', data[4:6])[0],
+        '03_major_version': struct.unpack('>h', data[6:8])[0],
+        '04_constant_pool_count': struct.unpack('>h', data[8:10])[0],
         '05_cp_info': [
             {'00_index': 0, '00_tag_name': 'unusable at start to get numbering working', '01_tag': 0}
         ],
@@ -752,60 +751,58 @@ def decompile(f):
     i = 10
     x = 1
     while x < cf['04_constant_pool_count']:
-        tag = f[i]
+        tag = data[i]
         result = {'00_index': x, '01_tag': tag}
         if tag == 1:  # CONSTANT_Utf8
             result['00_tag_name'] = 'CONSTANT_Utf8'
-            length = struct.unpack('>h', f[i + 1:i + 3])[0]
+            length = struct.unpack('>h', data[i + 1:i + 3])[0]
             result['02_length'] = length
-            result['03_bytes'] = f[i + 3:i + 3 + length].decode('utf-8')
+            result['03_bytes'] = data[i + 3:i + 3 + length].decode('utf-8')
             i += 3 + length
         elif tag == 3:  # CONSTANT_Integer
             result['00_tag_name'] = 'CONSTANT_Integer'
-            result['02_bytes'] = struct.unpack('>i', f[i + 1:i + 5])[0]
+            result['02_bytes'] = struct.unpack('>i', data[i + 1:i + 5])[0]
             result['00_value'] = result['02_bytes']
             i += 5
         elif tag == 4:  # CONSTANT_Float
             result['00_tag_name'] = 'CONSTANT_Float'
-            result['02_bytes'] = struct.unpack('>f', f[i + 1:i + 5])[0]
+            result['02_bytes'] = struct.unpack('>f', data[i + 1:i + 5])[0]
             result['00_value'] = result['02_bytes']
             i += 5
         elif tag in (5, 6):  # CONSTANT_Long, CONSTANT_Double
             if tag == 5:
                 result['00_tag_name'] = 'CONSTANT_Long'
-                result['00_value'] = struct.unpack('>q', f[i + 1:i + 9])[0]
+                result['00_value'] = struct.unpack('>q', data[i + 1:i + 9])[0]
             else:
                 result['00_tag_name'] = 'CONSTANT_Double'
-                result['00_value'] = struct.unpack('>d', f[i + 1:i + 9])[0]
-            result['02_high_bytes'] = struct.unpack('>i', f[i + 1:i + 5])[0]
-            result['03_low_bytes'] = struct.unpack('>i', f[i + 5:i + 9])[0]
+                result['00_value'] = struct.unpack('>d', data[i + 1:i + 9])[0]
+            result['02_high_bytes'] = struct.unpack('>i', data[i + 1:i + 5])[0]
+            result['03_low_bytes'] = struct.unpack('>i', data[i + 5:i + 9])[0]
             i += 9
             cf['05_cp_info'].append(result)
             x += 1
             result = {'00_index': x, '00_tag_name': 'unusable after Long/Double', '01_tag': 0}
         elif tag == 7:  # CONSTANT_Class
             result['00_tag_name'] = 'CONSTANT_Class'
-            result['02_name_index'] = struct.unpack('>h', f[i + 1:i + 3])[0]
+            result['02_name_index'] = struct.unpack('>h', data[i + 1:i + 3])[0]
             i += 3
         elif tag == 8:  # CONSTANT_String
             result['00_tag_name'] = 'CONSTANT_String'
-            result['02_string_index'] = struct.unpack('>h', f[i + 1:i + 3])[0]
+            result['02_string_index'] = struct.unpack('>h', data[i + 1:i + 3])[0]
             i += 3
         elif tag in (9, 10, 11):  # Fieldref, Methodref, InterfaceMethodref
             tag_names = {9: 'CONSTANT_Fieldref', 10: 'CONSTANT_Methodref', 11: 'CONSTANT_Interfaceref'}
             result['00_tag_name'] = tag_names[tag]
-            result['02_class_index'] = struct.unpack('>h', f[i + 1:i + 3])[0]
-            result['03_name_and_type_index'] = struct.unpack('>h', f[i + 3:i + 5])[0]
+            result['02_class_index'] = struct.unpack('>h', data[i + 1:i + 3])[0]
+            result['03_name_and_type_index'] = struct.unpack('>h', data[i + 3:i + 5])[0]
             i += 5
         elif tag == 12:  # CONSTANT_NameAndType
             result['00_tag_name'] = 'CONSTANT_NameAndType'
-            result['02_name_index'] = struct.unpack('>h', f[i + 1:i + 3])[0]
-            result['03_descriptor_index'] = struct.unpack('>h', f[i + 3:i + 5])[0]
+            result['02_name_index'] = struct.unpack('>h', data[i + 1:i + 3])[0]
+            result['03_descriptor_index'] = struct.unpack('>h', data[i + 3:i + 5])[0]
             i += 5
         else:
-            sys.stderr.write('error, unrecognised constant pool tag %d\n' % tag)
-            pprint.PrettyPrinter().pprint(cf)
-            sys.exit(1)
+            raise ValueError(f'Unrecognised constant pool tag: {tag}')
         cf['05_cp_info'].append(result)
         x += 1
 
@@ -813,49 +810,52 @@ def decompile(f):
         if cp['00_tag_name'] == 'CONSTANT_String':
             cp['00_value'] = cf['05_cp_info'][cp['02_string_index']]['03_bytes']
 
-    cf['06_access_flags'] = struct.unpack('>h', f[i:i + 2])[0]
+    cf['06_access_flags'] = struct.unpack('>h', data[i:i + 2])[0]
     i += 2
-    cf['07_this_class'] = struct.unpack('>h', f[i:i + 2])[0]
+    cf['07_this_class'] = struct.unpack('>h', data[i:i + 2])[0]
     i += 2
-    cf['08_super_class'] = struct.unpack('>h', f[i:i + 2])[0]
+    cf['08_super_class'] = struct.unpack('>h', data[i:i + 2])[0]
     i += 2
-    cf['09_interfaces_count'] = struct.unpack('>h', f[i:i + 2])[0]
+    cf['09_interfaces_count'] = struct.unpack('>h', data[i:i + 2])[0]
     i += 2
-    cf['10_interfaces'] = struct.unpack('>%dh' % cf['09_interfaces_count'], f[i:i + 2 * cf['09_interfaces_count']])
+    cf['10_interfaces'] = struct.unpack(
+        '>%dh' % cf['09_interfaces_count'],
+        data[i:i + 2 * cf['09_interfaces_count']],
+    )
     i += 2 * cf['09_interfaces_count']
 
-    cf['11_fields_count'] = struct.unpack('>h', f[i:i + 2])[0]
+    cf['11_fields_count'] = struct.unpack('>h', data[i:i + 2])[0]
     i += 2
     cf['12_field_info'] = []
     for _ in range(cf['11_fields_count']):
         field = {
-            '01_access_flags': struct.unpack('>h', f[i:i + 2])[0],
-            '02_name_index': struct.unpack('>h', f[i + 2:i + 4])[0],
-            '03_descriptor_index': struct.unpack('>h', f[i + 4:i + 6])[0],
-            '04_attributes_count': struct.unpack('>h', f[i + 6:i + 8])[0],
+            '01_access_flags': struct.unpack('>h', data[i:i + 2])[0],
+            '02_name_index': struct.unpack('>h', data[i + 2:i + 4])[0],
+            '03_descriptor_index': struct.unpack('>h', data[i + 4:i + 6])[0],
+            '04_attributes_count': struct.unpack('>h', data[i + 6:i + 8])[0],
             '05_attribute_info': [],
         }
         field['00_field_name'] = cf['05_cp_info'][field['02_name_index']]['03_bytes']
         i += 8
         for _ in range(field['04_attributes_count']):
             ai = {}
-            ai['01_attribute_name_index'] = struct.unpack('>h', f[i:i + 2])[0]
+            ai['01_attribute_name_index'] = struct.unpack('>h', data[i:i + 2])[0]
             ai['00_attribute_name'] = cf['05_cp_info'][ai['01_attribute_name_index']]['03_bytes']
-            ai['02_attribute_length'] = struct.unpack('>i', f[i + 2:i + 6])[0]
-            parseAttribute(ai, f[i + 6:i + 6 + ai['02_attribute_length']], cf)
+            ai['02_attribute_length'] = struct.unpack('>i', data[i + 2:i + 6])[0]
+            parseAttribute(ai, data[i + 6:i + 6 + ai['02_attribute_length']], cf)
             i += 6 + ai['02_attribute_length']
             field['05_attribute_info'].append(ai)
         cf['12_field_info'].append(field)
 
-    cf['13_methods_count'] = struct.unpack('>h', f[i:i + 2])[0]
+    cf['13_methods_count'] = struct.unpack('>h', data[i:i + 2])[0]
     i += 2
     cf['14_method_info'] = []
     for _ in range(cf['13_methods_count']):
         method = {
-            '01_access_flags': struct.unpack('>h', f[i:i + 2])[0],
-            '02_name_index': struct.unpack('>h', f[i + 2:i + 4])[0],
-            '03_descriptor_index': struct.unpack('>h', f[i + 4:i + 6])[0],
-            '04_attributes_count': struct.unpack('>h', f[i + 6:i + 8])[0],
+            '01_access_flags': struct.unpack('>h', data[i:i + 2])[0],
+            '02_name_index': struct.unpack('>h', data[i + 2:i + 4])[0],
+            '03_descriptor_index': struct.unpack('>h', data[i + 4:i + 6])[0],
+            '04_attributes_count': struct.unpack('>h', data[i + 6:i + 8])[0],
             '05_attribute_info': [],
         }
         method['00_method_name'] = (
@@ -865,110 +865,145 @@ def decompile(f):
         i += 8
         for _ in range(method['04_attributes_count']):
             ai = {}
-            ai['01_attribute_name_index'] = struct.unpack('>h', f[i:i + 2])[0]
+            ai['01_attribute_name_index'] = struct.unpack('>h', data[i:i + 2])[0]
             ai['00_attribute_name'] = cf['05_cp_info'][ai['01_attribute_name_index']]['03_bytes']
-            ai['02_attribute_length'] = struct.unpack('>i', f[i + 2:i + 6])[0]
-            parseAttribute(ai, f[i + 6:i + 6 + ai['02_attribute_length']], cf)
+            ai['02_attribute_length'] = struct.unpack('>i', data[i + 2:i + 6])[0]
+            parseAttribute(ai, data[i + 6:i + 6 + ai['02_attribute_length']], cf)
             i += 6 + ai['02_attribute_length']
             method['05_attribute_info'].append(ai)
         cf['14_method_info'].append(method)
 
-    cf['15_attributes_count'] = struct.unpack('>h', f[i:i + 2])[0]
+    cf['15_attributes_count'] = struct.unpack('>h', data[i:i + 2])[0]
     i += 2
     cf['16_attribute_info'] = []
     for _ in range(cf['15_attributes_count']):
         ai = {}
-        ai['01_attribute_name_index'] = struct.unpack('>h', f[i:i + 2])[0]
+        ai['01_attribute_name_index'] = struct.unpack('>h', data[i:i + 2])[0]
         ai['00_attribute_name'] = cf['05_cp_info'][ai['01_attribute_name_index']]['03_bytes']
-        ai['02_attribute_length'] = struct.unpack('>i', f[i + 2:i + 6])[0]
-        parseAttribute(ai, f[i + 6:i + 6 + ai['02_attribute_length']], cf)
+        ai['02_attribute_length'] = struct.unpack('>i', data[i + 2:i + 6])[0]
+        parseAttribute(ai, data[i + 6:i + 6 + ai['02_attribute_length']], cf)
         i += 6 + ai['02_attribute_length']
         cf['16_attribute_info'].append(ai)
 
-    if i != len(f):
-        sys.stderr.write('error, extra bytes at end of file [%s]\n' % binascii.hexlify(f[i:]))
-        pprint.PrettyPrinter().pprint(cf)
-        sys.exit(1)
+    if i != len(data):
+        extra = binascii.hexlify(data[i:]).decode('ascii')
+        raise ValueError(f'Extra bytes at end of classfile: [{extra}]')
     return cf
 
 
-def compile_classfile(cf, outfile):
+def dumps(cf):
+    """Serialize a classfile dict back into raw .class bytes."""
     linenum_cp_index = None
-    with open(outfile, 'wb') as f:
-        f.write(binascii.unhexlify(b'cafebabe'))
-        f.write(struct.pack('>h', cf['02_minor_version']))
-        f.write(struct.pack('>h', cf['03_major_version']))
-        f.write(struct.pack('>h', cf['04_constant_pool_count']))
+    buf = io.BytesIO()
+    buf.write(binascii.unhexlify(b'cafebabe'))
+    buf.write(struct.pack('>h', cf['02_minor_version']))
+    buf.write(struct.pack('>h', cf['03_major_version']))
+    buf.write(struct.pack('>h', cf['04_constant_pool_count']))
 
-        for cp_info in cf['05_cp_info']:
-            tag = cp_info['01_tag']
-            if tag == 0:
-                continue
-            f.write(struct.pack('>B', tag))
-            if tag == 1:  # CONSTANT_Utf8
-                utf8_bytes = cp_info['03_bytes'].encode('utf-8')
-                f.write(struct.pack('>h', len(utf8_bytes)))
-                f.write(utf8_bytes)
-                if cp_info['03_bytes'] == 'LineNumberTable':
-                    linenum_cp_index = cp_info['00_index']
-            elif tag == 3:  # CONSTANT_Integer
-                f.write(struct.pack('>i', cp_info['02_bytes']))
-            elif tag == 4:  # CONSTANT_Float
-                f.write(struct.pack('>f', cp_info['02_bytes']))
-            elif tag in (5, 6):  # CONSTANT_Long, CONSTANT_Double
-                f.write(struct.pack('>i', cp_info['02_high_bytes']))
-                f.write(struct.pack('>i', cp_info['03_low_bytes']))
-            elif tag == 7:  # CONSTANT_Class
-                f.write(struct.pack('>h', cp_info['02_name_index']))
-            elif tag == 8:  # CONSTANT_String
-                f.write(struct.pack('>h', cp_info['02_string_index']))
-            elif tag in (9, 10, 11):  # Fieldref, Methodref, InterfaceMethodref
-                f.write(struct.pack('>h', cp_info['02_class_index']))
-                f.write(struct.pack('>h', cp_info['03_name_and_type_index']))
-            elif tag == 12:  # CONSTANT_NameAndType
-                f.write(struct.pack('>h', cp_info['02_name_index']))
-                f.write(struct.pack('>h', cp_info['03_descriptor_index']))
-            else:
-                sys.stderr.write('error, unrecognised constant pool tag %d\n' % tag)
+    for cp_info in cf['05_cp_info']:
+        tag = cp_info['01_tag']
+        if tag == 0:
+            continue
+        buf.write(struct.pack('>B', tag))
+        if tag == 1:  # CONSTANT_Utf8
+            utf8_bytes = cp_info['03_bytes'].encode('utf-8')
+            buf.write(struct.pack('>h', len(utf8_bytes)))
+            buf.write(utf8_bytes)
+            if cp_info['03_bytes'] == 'LineNumberTable':
+                linenum_cp_index = cp_info['00_index']
+        elif tag == 3:  # CONSTANT_Integer
+            buf.write(struct.pack('>i', cp_info['02_bytes']))
+        elif tag == 4:  # CONSTANT_Float
+            buf.write(struct.pack('>f', cp_info['02_bytes']))
+        elif tag in (5, 6):  # CONSTANT_Long, CONSTANT_Double
+            buf.write(struct.pack('>i', cp_info['02_high_bytes']))
+            buf.write(struct.pack('>i', cp_info['03_low_bytes']))
+        elif tag == 7:  # CONSTANT_Class
+            buf.write(struct.pack('>h', cp_info['02_name_index']))
+        elif tag == 8:  # CONSTANT_String
+            buf.write(struct.pack('>h', cp_info['02_string_index']))
+        elif tag in (9, 10, 11):  # Fieldref, Methodref, InterfaceMethodref
+            buf.write(struct.pack('>h', cp_info['02_class_index']))
+            buf.write(struct.pack('>h', cp_info['03_name_and_type_index']))
+        elif tag == 12:  # CONSTANT_NameAndType
+            buf.write(struct.pack('>h', cp_info['02_name_index']))
+            buf.write(struct.pack('>h', cp_info['03_descriptor_index']))
+        else:
+            raise ValueError(f'Unrecognised constant pool tag: {tag}')
 
-        f.write(struct.pack('>h', cf['06_access_flags']))
-        f.write(struct.pack('>h', cf['07_this_class']))
-        f.write(struct.pack('>h', cf['08_super_class']))
-        f.write(struct.pack('>h', len(cf['10_interfaces'])))
-        for interface in cf['10_interfaces']:
-            f.write(struct.pack('>h', interface))
+    buf.write(struct.pack('>h', cf['06_access_flags']))
+    buf.write(struct.pack('>h', cf['07_this_class']))
+    buf.write(struct.pack('>h', cf['08_super_class']))
+    buf.write(struct.pack('>h', len(cf['10_interfaces'])))
+    for interface in cf['10_interfaces']:
+        buf.write(struct.pack('>h', interface))
 
-        f.write(struct.pack('>h', len(cf['12_field_info'])))
-        for field in cf['12_field_info']:
-            f.write(struct.pack('>h', field['01_access_flags']))
-            f.write(struct.pack('>h', field['02_name_index']))
-            f.write(struct.pack('>h', field['03_descriptor_index']))
-            f.write(struct.pack('>h', len(field['05_attribute_info'])))
-            for ai in field['05_attribute_info']:
-                f.write(writeAttribute(ai))
+    buf.write(struct.pack('>h', len(cf['12_field_info'])))
+    for field in cf['12_field_info']:
+        buf.write(struct.pack('>h', field['01_access_flags']))
+        buf.write(struct.pack('>h', field['02_name_index']))
+        buf.write(struct.pack('>h', field['03_descriptor_index']))
+        buf.write(struct.pack('>h', len(field['05_attribute_info'])))
+        for ai in field['05_attribute_info']:
+            buf.write(writeAttribute(ai))
 
-        f.write(struct.pack('>h', len(cf['14_method_info'])))
-        for method in cf['14_method_info']:
-            f.write(struct.pack('>h', method['01_access_flags']))
-            f.write(struct.pack('>h', method['02_name_index']))
-            f.write(struct.pack('>h', method['03_descriptor_index']))
-            f.write(struct.pack('>h', len(method['05_attribute_info'])))
-            for ai in method['05_attribute_info']:
-                f.write(writeAttribute(ai, linenum_cp_index))
+    buf.write(struct.pack('>h', len(cf['14_method_info'])))
+    for method in cf['14_method_info']:
+        buf.write(struct.pack('>h', method['01_access_flags']))
+        buf.write(struct.pack('>h', method['02_name_index']))
+        buf.write(struct.pack('>h', method['03_descriptor_index']))
+        buf.write(struct.pack('>h', len(method['05_attribute_info'])))
+        for ai in method['05_attribute_info']:
+            buf.write(writeAttribute(ai, linenum_cp_index))
 
-        f.write(struct.pack('>h', len(cf['16_attribute_info'])))
-        for ai in cf['16_attribute_info']:
-            f.write(writeAttribute(ai))
+    buf.write(struct.pack('>h', len(cf['16_attribute_info'])))
+    for ai in cf['16_attribute_info']:
+        buf.write(writeAttribute(ai))
 
+    return buf.getvalue()
+
+
+# ============================================================================
+# Public Library API (json-style helpers)
+# ============================================================================
+
+def loads(data):
+    """Parse raw .class bytes into a classfile dict."""
+    return decompile(data)
+
+
+def load(filepath):
+    """Read a .class file from disk and return a classfile dict."""
+    with open(filepath, 'rb') as f:
+        return decompile(f.read())
+
+
+def dump(cf, filepath):
+    """Serialize a classfile dict and write it to disk as a .class file."""
+    with open(filepath, 'wb') as f:
+        f.write(dumps(cf))
+
+
+def compile_classfile(cf, outfile):
+    """Alias for dump()."""
+    dump(cf, outfile)
+
+
+# ============================================================================
+# CLI Entry Point
+# ============================================================================
 
 if __name__ == '__main__':
-    if len(sys.argv) == 3 and sys.argv[1] == '-d':
-        with open(sys.argv[2], 'rb') as infile:
-            pprint.PrettyPrinter().pprint(decompile(infile.read()))
-    elif len(sys.argv) == 4 and sys.argv[1] == '-c':
-        with open(sys.argv[2], 'r', encoding='utf-8') as infile:
-            cf_obj = ast.literal_eval(infile.read())
-        compile_classfile(cf_obj, sys.argv[3])
-    else:
-        print('usage:\n  classfile.py -d <classfile>\n  classfile.py -c <pyobjfile> <classfile>')
+    try:
+        if len(sys.argv) == 3 and sys.argv[1] == '-d':
+            pprint.PrettyPrinter().pprint(load(sys.argv[2]))
+        elif len(sys.argv) == 4 and sys.argv[1] == '-c':
+            with open(sys.argv[2], 'r', encoding='utf-8') as infile:
+                cf_obj = ast.literal_eval(infile.read())
+            dump(cf_obj, sys.argv[3])
+        else:
+            print('usage:\n  classfile.py -d <classfile>\n  classfile.py -c <pyobjfile> <classfile>')
+            sys.exit(1)
+    except ValueError as err:
+        sys.stderr.write(f'error: {err}\n')
         sys.exit(1)
