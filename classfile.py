@@ -22,11 +22,11 @@ def constpool_comment(cf, code, args):
     tag = att['01_tag']
     if tag == 1:  # CONSTANT_Utf8
         code += att['03_bytes']
-    elif tag in (5, 6, 8):  # CONSTANT_Long, CONSTANT_Double, CONSTANT_String
+    elif tag in (3, 4, 5, 6, 8):  # Integer, Float, Long, Double, String
         code += str(att['00_value'])
     elif tag == 7:  # CONSTANT_Class
         code += cf['05_cp_info'][att['02_name_index']]['03_bytes']
-    elif tag in (9, 10, 11):  # CONSTANT_Fieldref, Methodref, InterfaceMethodref
+    elif tag in (9, 10, 11, 17, 18):  # Fieldref, Methodref, InterfaceMethodref, Dynamic, InvokeDynamic
         att = cf['05_cp_info'][att['03_name_and_type_index']]
         code += (
             cf['05_cp_info'][att['02_name_index']]['03_bytes']
@@ -233,7 +233,7 @@ OPCODES_RAW = [line.strip().split() for line in """00 nop 0x 0 no_comment
 183 invokespecial >h 2 constpool_comment
 184 invokestatic >h 2 constpool_comment
 185 invokeinterface >hbx 4 constpool_comment
-186 xxxunusedxxx1 0x 0 no_comment
+186 invokedynamic >h2x 4 constpool_comment
 187 new >h 2 constpool_comment
 188 newarray B 1 no_comment
 189 anewarray >h 2 constpool_comment
@@ -801,6 +801,24 @@ def decompile(data):
             result['02_name_index'] = struct.unpack('>h', data[i + 1:i + 3])[0]
             result['03_descriptor_index'] = struct.unpack('>h', data[i + 3:i + 5])[0]
             i += 5
+        elif tag == 15:  # CONSTANT_MethodHandle
+            result['00_tag_name'] = 'CONSTANT_MethodHandle'
+            result['02_reference_kind'] = data[i + 1]
+            result['03_reference_index'] = struct.unpack('>h', data[i + 2:i + 4])[0]
+            i += 4
+        elif tag == 16:  # CONSTANT_MethodType
+            result['00_tag_name'] = 'CONSTANT_MethodType'
+            result['02_descriptor_index'] = struct.unpack('>h', data[i + 1:i + 3])[0]
+            i += 3
+        elif tag in (17, 18):  # CONSTANT_Dynamic, CONSTANT_InvokeDynamic
+            result['00_tag_name'] = 'CONSTANT_Dynamic' if tag == 17 else 'CONSTANT_InvokeDynamic'
+            result['02_bootstrap_method_attr_index'] = struct.unpack('>h', data[i + 1:i + 3])[0]
+            result['03_name_and_type_index'] = struct.unpack('>h', data[i + 3:i + 5])[0]
+            i += 5
+        elif tag in (19, 20):  # CONSTANT_Module, CONSTANT_Package
+            result['00_tag_name'] = 'CONSTANT_Module' if tag == 19 else 'CONSTANT_Package'
+            result['02_name_index'] = struct.unpack('>h', data[i + 1:i + 3])[0]
+            i += 3
         else:
             raise ValueError(f'Unrecognised constant pool tag: {tag}')
         cf['05_cp_info'].append(result)
@@ -928,6 +946,14 @@ def dumps(cf):
         elif tag == 12:  # CONSTANT_NameAndType
             buf.write(struct.pack('>h', cp_info['02_name_index']))
             buf.write(struct.pack('>h', cp_info['03_descriptor_index']))
+        elif tag == 15:  # CONSTANT_MethodHandle
+            buf.write(struct.pack('>Bh', cp_info['02_reference_kind'], cp_info['03_reference_index']))
+        elif tag == 16:  # CONSTANT_MethodType
+            buf.write(struct.pack('>h', cp_info['02_descriptor_index']))
+        elif tag in (17, 18):  # CONSTANT_Dynamic, CONSTANT_InvokeDynamic
+            buf.write(struct.pack('>hh', cp_info['02_bootstrap_method_attr_index'], cp_info['03_name_and_type_index']))
+        elif tag in (19, 20):  # CONSTANT_Module, CONSTANT_Package
+            buf.write(struct.pack('>h', cp_info['02_name_index']))
         else:
             raise ValueError(f'Unrecognised constant pool tag: {tag}')
 
